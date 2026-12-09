@@ -136,6 +136,41 @@ export class SfdmuService {
 
 
     /**
+     * Returns true when the CLI returned no usable access token
+     * (newer CLI versions return a "[REDACTED] ..." placeholder instead).
+     * @param {string} accessToken - The token value returned by the CLI.
+     * @returns {boolean}
+     */
+    static isRedactedAccessToken(accessToken: string): boolean {
+        return !accessToken || /REDACTED/i.test(accessToken) || /\s/.test(accessToken);
+    }
+
+    /**
+     * Executes the "org auth show-access-token" command to get the real access token.
+     * @param {string} userName - The username of the org.
+     * @returns {Promise<string>} - The access token, or null if it could not be retrieved.
+     */
+    static async execShowAccessTokenAsync(userName: string): Promise<string> {
+        try {
+            const response = await SfdmuService.execSfdxCommandAsync(
+                `org auth show-access-token --target-org ${userName} --json`,
+                null,
+                false
+            );
+            const jsonObject = JSON.parse(response.commandOutput) as { status: number, result: { accessToken: string } };
+            const token = jsonObject?.status == 0 ? jsonObject.result?.accessToken : null;
+            if (!SfdmuService.isRedactedAccessToken(token)) {
+                return token;
+            }
+        } catch (ex) {
+            // Older CLI versions do not have this command; fall through.
+        }
+        LogService.warn(`Unable to retrieve the access token for the org ${userName}`);
+        return null;
+    }
+
+
+    /**
     * Executes the "force:org:display" command.
     * @param {string} userName - The username of the org.
     * @returns {Promise<ForceOrgDisplayResult>} - A promise that resolves to the execution result.
@@ -153,6 +188,11 @@ export class SfdmuService {
                 false
             );
             const jsonObject = JSON.parse(response.commandOutput) as IForceOrgDisplayResponse;
+            if (jsonObject.status == 0 && SfdmuService.isRedactedAccessToken(jsonObject.result.accessToken)) {
+                // Newer CLI versions redact the token in org display/list; fetch it explicitly.
+                jsonObject.result.accessToken = await SfdmuService.execShowAccessTokenAsync(userName)
+                    || jsonObject.result.accessToken;
+            }
             if (jsonObject.status == 0) {
                 /**
                  * The result of the "force:org:display" command.
